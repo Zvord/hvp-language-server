@@ -202,3 +202,29 @@ test('source, goal, aggregator and apply start a statement only at the head of a
   assert.equal(ofKind(named, 'attribute')[0].name?.text, 'source');
   assert.equal(ofKind(named, 'attribute')[0].value.text, '"x"');
 });
+
+test('`include is a directive that takes no semicolon, as the Synopsys tools require', () => {
+  // At top level and inside a plan, the bare form is clean.
+  for (const text of ['`include "common.hvp"\nplan p;\nendplan', 'plan p;\n  `include "common.hvp"\nendplan']) {
+    const model = parseDocument(text);
+    assert.deepEqual(model.diagnostics, []);
+    const [include] = ofKind(model, 'include');
+    assert.equal(include.path?.text, '"common.hvp"');
+    assert.equal(ofKind(model, 'plan').length, 1);
+  }
+  // The following statement is not swallowed into the directive.
+  const nested = parseDocument('plan p;\n`include "a.hvp"\nfeature f;\nsubplan c;\nendfeature\nendplan');
+  assert.deepEqual(errors(nested), []);
+  assert.equal(ofKind(nested, 'feature')[0].parentId, ofKind(nested, 'plan')[0].id);
+
+  // A semicolon after it is what the tools reject.
+  const semicolon = parseDocument('`include "common.hvp";\nplan p;\nendplan');
+  assert.equal(errors(semicolon).length, 1);
+  assert.match(errors(semicolon)[0].message, /no terminating semicolon/);
+  assert.deepEqual(errors(semicolon)[0].range, { start: { line: 0, character: 21 }, end: { line: 0, character: 22 } });
+
+  // A missing file name is reported without consuming the next line.
+  const bare = parseDocument('`include\nplan p;\nendplan');
+  assert.match(errors(bare)[0].message, /expects a quoted file name/);
+  assert.equal(ofKind(bare, 'plan').length, 1);
+});
