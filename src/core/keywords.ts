@@ -229,6 +229,11 @@ export const TABLE_4_METRICS: ReadonlySet<string> = new Set(SOURCE_KEYWORDS.flat
  * its own tag and wildcard tables from these, so the pattern reader and the
  * highlighter can never disagree about which tags exist. What each tag *means*
  * is `sourceExpressions.ts`'s reading of the chapter, not data. */
+/** The one compiler directive, written `` `include "file.hvp" `` with no
+ * semicolon (the Synopsys tools reject one). The parser and both generated
+ * grammars read its spelling from here. */
+export const INCLUDE_DIRECTIVE = 'include';
+
 export const SOURCE_TAGS: readonly string[] = ['`r`', '`n`', '`-`'];
 export const SOURCE_WILDCARDS: readonly string[] = ['**', '*', '?'];
 

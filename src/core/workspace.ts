@@ -1,6 +1,26 @@
 import { Declaration, lookup, scopeOf } from './declarations';
 import { NamedNode, PlanDocument, PlanNode, nameToken, runText } from './planModel';
 import { ResolutionContext, featurePath } from './resolver';
+import { unescapeLiteralText } from './sourceExpressions';
+import { Token } from './tokenizer';
+
+/** One `` `include "file.hvp" `` directive: the node, and the file name as the
+ * tool reads it (quotes stripped, `\"`/`\\` collapsed). The name is relative
+ * to the directory of the file that includes it; turning it into a file is the
+ * caller's business, since core never learns that a document has a file. */
+export interface IncludeDirective { node: PlanNode; path: Token; file: string }
+
+/** Every include directive with a usable file name, in document order. An
+ * unterminated or empty literal already carries a diagnostic and names nothing. */
+export function includeDirectives(model: PlanDocument): IncludeDirective[] {
+  const result: IncludeDirective[] = [];
+  for (const node of model.nodes) {
+    if (node.kind !== 'include' || !node.path?.terminated) continue;
+    const file = unescapeLiteralText(node.path.text.slice(1, -1));
+    if (file) result.push({ node, path: node.path, file });
+  }
+  return result;
+}
 
 /** The two node kinds this module holds by name, so callers can pass one around
  * without re-testing `kind`. */

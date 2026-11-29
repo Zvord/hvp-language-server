@@ -31,6 +31,8 @@ import {
   SemanticTokensParams,
   SemanticTokensRangeParams,
   TextDocumentPositionParams,
+  Diagnostic,
+  DiagnosticSeverity,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import path from 'node:path';
@@ -50,7 +52,8 @@ import { provideFoldingRanges } from './core/folding';
 import { provideHover } from './core/hover';
 import { ObjectPathResult, provideObjectPath } from './core/objectPath';
 import { SEMANTIC_TOKENS_LEGEND, provideSemanticTokens } from './core/semanticTokens';
-import { IndexedDocument, WorkspaceIndex } from './core/workspace';
+import { IndexedDocument, WorkspaceIndex, includeDirectives } from './core/workspace';
+import { covers } from './core/tokenizer';
 import { ModifierEvaluation, evaluateModifiers, isDateProblem, parseDate } from './core/modifiers';
 import { workspaceDiagnostics } from './core/workspaceDiagnostics';
 import { WorkspaceFiles, initialRoots, uriOfPath } from './workspaceFiles';
@@ -121,9 +124,15 @@ function modifiers(): ModifierEvaluation | undefined {
 /** A configured file as a URI the index knows: a `file:` URI as written, an
  * absolute path, or a path relative to one of the workspace folders. */
 function modifierFileUri(file: string, index: WorkspaceIndex): string | undefined {
-  const candidates = file.startsWith('file:') ? [file]
+  return modifierFileCandidates(file).map(uri => workspace.uriOf(uri)).find(uri => uri && index.document(uri));
+}
+
+/** Every file a configured entry could mean. All of them are handed to the
+ * loader as extra roots — nothing includes a modifier file, the tool is given
+ * it with `-mod` — and the first one that exists is the one applied. */
+function modifierFileCandidates(file: string): string[] {
+  return file.startsWith('file:') ? [file]
     : [uriOfPath(path.resolve(file)), ...workspace.rootPaths().map(root => uriOfPath(path.resolve(root, file)))];
-  return candidates.find(uri => index.document(uri));
 }
 
 /** The day the diagnostics and the preview are both read against: the
@@ -156,6 +165,7 @@ async function refreshConfiguration(): Promise<boolean> {
     return false;
   }
   modifierConfiguration = { files, date };
+  workspace.setExtraRoots(files.flatMap(modifierFileCandidates));
   evaluation = undefined;
   return true;
 }
@@ -163,9 +173,9 @@ async function refreshConfiguration(): Promise<boolean> {
 connection.onInitialize((params: InitializeParams): InitializeResult => {
   watchedFilesSupported = !!params.capabilities.workspace?.didChangeWatchedFiles?.dynamicRegistration;
   configurationSupported = !!params.capabilities.workspace?.configuration;
-  // Not awaited: `initialize` must answer immediately, and every consumer of
-  // the index copes with it being empty (see `WorkspaceFiles.ready`).
-  void workspace.scanRoots(initialRoots(params)).then(relintAll);
+  // Not scanned: the plan set is whatever the open documents include. The
+  // folders are only what a configured modifier file path is relative to.
+  workspace.setRootPaths(initialRoots(params));
   return {
     capabilities: {
       textDocumentSync: TextDocumentSyncKind.Incremental,
@@ -230,10 +240,33 @@ const pendingLints = new Map<string, ReturnType<typeof setTimeout>>();
  */
 function lintNow(document: TextDocument): void {
   const model = modelFor(document);
-  const diagnostics = workspace.ready()
-    ? workspaceDiagnostics(model, document.uri, workspace.current(), { now: today() })
-    : model.diagnostics;
+  if (!workspace.ready()) {
+    settleWorkspace();
+    connection.sendDiagnostics({ uri: document.uri, version: document.version, diagnostics: model.diagnostics });
+    return;
+  }
+  const diagnostics = [
+    ...workspaceDiagnostics(model, document.uri, workspace.current(), { now: today() }),
+    ...workspace.unresolvedIncludes(document.uri, model).map((include): Diagnostic => ({
+      range: include.path.range, severity: DiagnosticSeverity.Error, source: 'hvp', code: 'missing-include',
+      message: `Included file '${include.file}' was not found (include paths are relative to this file's directory).`,
+    })),
+  ];
   connection.sendDiagnostics({ uri: document.uri, version: document.version, diagnostics });
+}
+
+/**
+ * Reads whatever the open documents include that has not been read yet, then
+ * re-lints the plan set. One load at a time: an edit that arrives while one is
+ * running is picked up by the loop inside `load`, or by the next lint.
+ */
+let loading: Promise<void> | undefined;
+function settleWorkspace(): void {
+  if (loading) return;
+  loading = workspace.load().then(() => {
+    loading = undefined;
+    relintAll();
+  }, () => { loading = undefined; });
 }
 
 /** A change anywhere in the plan set can resolve or unresolve a name in every
@@ -264,9 +297,8 @@ function lintDebounced(document: TextDocument): void {
 // redundant-but-harmless debounced re-lint of unchanged content; every real
 // edit after that goes through the 300ms debounce as before.
 documents.onDidOpen((event) => {
-  // A client with no workspace folder (a single file opened on its own) still
-  // has a plan set around it: the directory the file sits in.
-  void workspace.scanDirectoryOf(event.document.uri).then(scanned => { if (scanned) relintAll(); });
+  // Its includes are read by the load `lintNow` starts when the index is
+  // missing a file, and the plan set is re-linted once they are in.
   lintNow(event.document);
 });
 documents.onDidChangeContent((event) => lintDebounced(event.document));
@@ -279,7 +311,8 @@ documents.onDidClose((event) => {
     pendingLints.delete(key);
   }
   modelCache.delete(key);
-  // The document leaves the overlay, so the copy on disk indexes it again.
+  // The document leaves the overlay: the copy on disk stands in for it if
+  // another open file still includes it, and otherwise it leaves the plan set.
   workspace.invalidate();
   connection.sendDiagnostics({ uri: key, diagnostics: [] });
 });
@@ -350,7 +383,15 @@ connection.onDefinition((params: DefinitionParams): Location[] => {
   if (!document) {
     return [];
   }
-  return provideDefinition(modelFor(document), params.position, navigationOptions(document.uri));
+  const model = modelFor(document);
+  // An include's file name jumps to the file it names.
+  const offset = model.source.offsetAt(params.position);
+  const include = includeDirectives(model).find(directive => covers(directive.path, offset));
+  if (include) {
+    const target = workspace.ready() ? workspace.includeTarget(document.uri, include) : undefined;
+    return target ? [Location.create(target, Range.create(0, 0, 0, 0))] : [];
+  }
+  return provideDefinition(model, params.position, navigationOptions(document.uri));
 });
 
 connection.onReferences((params: ReferenceParams): Location[] => {

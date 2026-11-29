@@ -1,5 +1,5 @@
 import { DiagnosticSeverity, FoldingRange, Range } from 'vscode-languageserver-types';
-import { BLOCK_CLOSE_KEYWORD, PairKind } from './keywords';
+import { BLOCK_CLOSE_KEYWORD, INCLUDE_DIRECTIVE, PairKind } from './keywords';
 import { NodeBase, Parameter, PlanDocument, PlanNode, Reference, TokenRun, TypeSpec } from './planModel';
 import { SourceText, Token, tokenize } from './tokenizer';
 import { metricDiagnostics } from './metricDiagnostics';
@@ -266,7 +266,7 @@ class Parser {
   }
   private atInclude(): boolean {
     const tick = this.tokens[this.i], keyword = this.tokens[this.i + 1];
-    return tick?.text === '`' && keyword?.text === 'include' && keyword.start === tick.end;
+    return tick?.text === '`' && keyword?.text === INCLUDE_DIRECTIVE && keyword.start === tick.end;
   }
   parse(): PlanDocument {
     while (this.i < this.tokens.length) {

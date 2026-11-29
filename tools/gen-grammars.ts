@@ -19,6 +19,7 @@ import {
   BLOCK_OPEN_KEYWORD,
   BUILTIN_FIELDS,
   BUILTIN_METRICS,
+  INCLUDE_DIRECTIVE,
   KeywordInfo,
   NON_PAIRED_KEYWORDS,
   PairKind,
@@ -164,7 +165,9 @@ const COLON = ':(?!:)';
 /**
  * The top-level rule order, shared by both emitters.
  *
- * Order is load-bearing: `#source-statement` must precede `#strings` (a source
+ * Order is load-bearing: `#include-directive` must precede `#strings`, or its
+ * file name would scope as an ordinary string and its trailing `;` go unmarked;
+ * `#source-statement` must precede `#strings` (a source
  * string is its own little language and the plain string rule would swallow it
  * first), and both must precede `#subplan-parameters` so the `#(` inside
  * `..._cg#(10)::cg...` is never reached. Written once because the two formats
@@ -173,6 +176,7 @@ const COLON = ':(?!:)';
  */
 const INCLUDE_ORDER = [
   'comments',
+  'include-directive',
   'source-statement',
   'strings',
   'numbers',
@@ -190,6 +194,9 @@ const INCLUDE_ORDER = [
 ];
 
 const PATTERNS = {
+  // `` `include "file.hvp" ``: the directive word, the file name, and a
+  // trailing semicolon — which the Synopsys tools reject — scoped as illegal.
+  include: '(`' + escapeRegex(INCLUDE_DIRECTIVE) + ')\\b(?:[ \\t]+("(?:[^"\\\\]|\\\\.)*"))?(?:[ \\t]*(;))?',
   block: alternation(BLOCK_KEYWORDS),
   filter: alternation(FILTER_KEYWORDS),
   declaration: alternation(DECLARATION_KEYWORDS),
@@ -367,6 +374,14 @@ function buildTmLanguage(): object {
           { name: 'keyword.operator.assignment.hvp', match: '=' },
         ],
       },
+      'include-directive': {
+        match: PATTERNS.include,
+        captures: {
+          '1': { name: 'keyword.control.directive.include.hvp' },
+          '2': { name: 'string.quoted.double.include.hvp' },
+          '3': { name: 'invalid.illegal.semicolon.hvp' },
+        },
+      },
       'declaration-name': {
         match: `^\\s*${PATTERNS.namedBlock}\\s+([A-Za-z_]\\w*)`,
         captures: {
@@ -530,6 +545,13 @@ ${INCLUDE_ORDER.map((name) => `    - include: ${name}`).join('\n')}
       scope: constant.numeric.float.hvp
     - match: '\\b\\d+\\b'
       scope: constant.numeric.integer.hvp
+
+  include-directive:
+    - match: ${yamlSingleQuoted(PATTERNS.include)}
+      captures:
+        1: keyword.control.directive.include.hvp
+        2: string.quoted.double.include.hvp
+        3: invalid.illegal.semicolon.hvp
 
   declaration-name:
     - match: ${yamlSingleQuoted(`^\\s*${PATTERNS.namedBlock}\\s+([A-Za-z_]\\w*)`)}

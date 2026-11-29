@@ -360,10 +360,29 @@ test('the sublime syntax carries WS8b contexts whose patterns read back identica
     tmLanguage.repository['aggregate-members'].begin,
     tmLanguage.repository['subplan-parameters'].begin,
     tmLanguage.repository['declaration-name'].match,
+    tmLanguage.repository['include-directive'].match,
     ...tmLanguage.repository['source-string'].patterns.map((p: any) => p.match),
     ...tmLanguage.repository['aggregate-members'].patterns.map((p: any) => p.match),
   ].filter(Boolean);
   for (const pattern of expected) {
     assert.ok(quoted.has(pattern), `sublime syntax carries ${JSON.stringify(pattern)}`);
   }
+});
+
+test('`include scopes its directive word and file name, and marks a trailing semicolon illegal', () => {
+  const { tmLanguage } = generateGrammars() as any;
+  const rule = tmLanguage.repository['include-directive'];
+  assert.equal(rule.captures['1'].name, 'keyword.control.directive.include.hvp');
+  assert.equal(rule.captures['2'].name, 'string.quoted.double.include.hvp');
+  assert.equal(rule.captures['3'].name, 'invalid.illegal.semicolon.hvp');
+
+  const bare = new RegExp(rule.match).exec('`include "lib/common.hvp"');
+  assert.deepEqual(bare?.slice(1), ['`include', '"lib/common.hvp"', undefined]);
+  const escaped = new RegExp(rule.match).exec('`include "a\\"b.hvp" ;');
+  assert.deepEqual(escaped?.slice(1), ['`include', '"a\\"b.hvp"', ';']);
+  assert.equal(new RegExp(rule.match).exec('`included "x"'), null);
+
+  // Ahead of `#strings`, or the file name would be taken as a plain string first.
+  const order = tmLanguage.patterns.map((p: any) => p.include);
+  assert.ok(order.indexOf('#include-directive') < order.indexOf('#strings'));
 });

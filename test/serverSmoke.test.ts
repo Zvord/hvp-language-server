@@ -7,7 +7,7 @@
 // and read back what the server sends).
 import assert from 'node:assert/strict';
 import { ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -305,7 +305,7 @@ test('server smoke test: initialize, didOpen, completion, documentSymbol, foldin
 
 // WS5 end-to-end: the workspace index through the real LSP wiring, including a
 // plan file appearing on disk while the editor is open.
-test('server smoke test: the workspace index resolves subplans across files and follows disk changes', async () => {
+test('server smoke test: includes resolve subplans across files and follow disk changes', async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'hvp-ws5-'));
   const write = (name: string, text: string) => {
     const file = path.join(directory, name);
@@ -313,7 +313,11 @@ test('server smoke test: the workspace index resolves subplans across files and 
     return pathToFileURL(file).href;
   };
   write('cache.hvp', 'plan cache_plan;\nattribute string root_mod = "";\nfeature c;\nmeasure Line m; source = "${root_mod}x"; endmeasure\nendfeature\nendplan\n');
-  const topText = 'plan top;\nfeature memory0;\nsubplan cache_plan #(root_mod="u0.");\nendfeature\nfeature memory1;\nsubplan later_plan;\nendfeature\nendplan\n';
+  // In the folder but included by nothing: it must not satisfy `stray_plan`.
+  write('stray.hvp', 'plan stray_plan;\nfeature s;\nmeasure Line m; source = "z"; endmeasure\nendfeature\nendplan\n');
+  // The includes sit after the plan so every position below keeps its line.
+  const topText = 'plan top;\nfeature memory0;\nsubplan cache_plan #(root_mod="u0.");\nendfeature\nfeature memory1;\nsubplan later_plan;\nendfeature\nendplan\n'
+    + '`include "cache.hvp"\n`include "sub/later.hvp"\n';
   const uri = write('top.hvp', topText);
   const client = new LspClient();
   try {
@@ -326,11 +330,22 @@ test('server smoke test: the workspace index resolves subplans across files and 
     client.notify('initialized', {});
     client.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'hvp', version: 1, text: topText } });
 
-    // cache_plan resolves out of the other file; later_plan exists nowhere yet.
+    // cache_plan resolves out of the included file; later_plan's file does not exist yet.
     const unresolved = await client.waitForDiagnostics(
       params => params.uri === uri && params.diagnostics.some(d => d.code === 'unknown-plan'), 'unknown-plan');
-    assert.deepEqual(unresolved.diagnostics.map(d => d.code), ['unknown-plan']);
+    assert.deepEqual(unresolved.diagnostics.map(d => d.code), ['unknown-plan', 'missing-include']);
     assert.match(unresolved.diagnostics[0].message, /Unknown plan 'later_plan'/);
+    assert.match(unresolved.diagnostics[1].message, /'sub\/later\.hvp' was not found/);
+    assert.equal((unresolved.diagnostics[1] as { range?: { start: { line: number } } }).range?.start.line, 9);
+
+    // Definition on an include's file name opens that file.
+    const includeDefinition = await client.request('textDocument/definition', {
+      textDocument: { uri }, position: { line: 8, character: 12 },
+    });
+    assert.deepEqual(includeDefinition.result, [{
+      uri: pathToFileURL(path.join(directory, 'cache.hvp')).href,
+      range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+    }]);
 
     // The hover reaches into the file the index found, not the open document.
     const hover = await client.request('textDocument/hover', {
@@ -393,10 +408,14 @@ test('server smoke test: the workspace index resolves subplans across files and 
     // dropped first: the publish from before the scan settled also carried no
     // `unknown-plan`, and matching that one would prove nothing.
     client.forgetDiagnostics();
-    const created = write('later.hvp', 'plan later_plan;\nfeature l;\nmeasure Line m; source = "y"; endmeasure\nendfeature\nendplan\n');
+    mkdirSync(path.join(directory, 'sub'));
+    const created = write('sub/later.hvp', 'plan later_plan;\nfeature l;\nmeasure Line m; source = "y"; endmeasure\nendfeature\nendplan\n');
     client.notify('workspace/didChangeWatchedFiles', { changes: [{ uri: created, type: 1 }] });
     const resolved = await client.waitForDiagnostics(
       params => params.uri === uri && params.diagnostics.every(d => d.code !== 'unknown-plan'), 'the cleared unknown-plan');
+    // `stray.hvp` sits in the same folder, but nothing includes it.
+    const stray = await client.request('workspace/symbol', { query: 'stray_plan' });
+    assert.deepEqual(stray.result, []);
     assert.deepEqual(resolved.diagnostics, []);
   } finally {
     client.dispose();
