@@ -40,7 +40,7 @@ connection; `tools/gen-grammars.ts` generates both client syntax grammars from
   replaced the old regex `maskLine()`/`analyzeBlocks()` block scanner, which is gone.
   `` `include "file.hvp" `` is a preprocessor directive, not a statement: the parser
   takes it (backtick, `include`, one string) before `statement()` ever sees it and
-  makes an `include` node. It takes **no** semicolon — the Synopsys tools reject one,
+  makes an `include` node; the spelling is `keywords.ts`'s `INCLUDE_DIRECTIVE`. It takes **no** semicolon — the Synopsys tools reject one,
   so a `;` after it is the error, not its absence.
   Three predicates on `PlanDocument` exist so that the rules they state have one
   definition each. `overridePath(node)` is WS7's: the hierarchy path a modifier
@@ -207,10 +207,11 @@ connection; `tools/gen-grammars.ts` generates both client syntax grammars from
   only in their last segment) — a true positive, and the only one on that file.
 - `src/core/workspace.ts` — WS5's index and the instantiated hierarchy, and the
   answer to the open question the gaps document left: the chapter describes a
-  *set* of plan files handed to the tool (`-plan`/`-mod`), with no include
-  directive, so a plan name is global across that set and is never tied to a
-  file name — the editor approximates the set with the workspace and indexes
-  every `.hvp` file in it. `WorkspaceIndex` (`plans(name)`, `allPlans()`,
+  *set* of plan files, so a plan name is global across that set and is never
+  tied to a file name. The set is what the open documents reach through
+  `` `include `` directives (`includeDirectives(model)` lists a document's, with
+  the file name decoded); the workspace is no longer scanned. Turning an
+  include into a file is `workspaceFiles.ts`'s job, not core's. `WorkspaceIndex` (`plans(name)`, `allPlans()`,
   `documents()`, `document(uri)`, `instances()`) is the interface WS6 and WS7
   code against; `buildIndex(documents)` is the only implementation core ships,
   over models the caller already holds, which is why a test can build a
@@ -472,18 +473,25 @@ connection; `tools/gen-grammars.ts` generates both client syntax grammars from
   colour is about what a word *is* rather than about whether the statement has
   an effect.
 - `src/workspaceFiles.ts` — the other half of WS5, and the only module outside
-  `tools/` that touches `node:fs`. It walks the `initialize` folders once
-  (asynchronously — `initialize` answers immediately), parses every `.hvp` file
-  it finds, and lays the editor's open documents over the copies on disk so an
-  unsaved edit is visible to every other file in the plan set. A client with no
-  workspace folder still gets the directory the opened document sits in, and
-  only that directory — a single file opened from a home directory must not turn
-  into a recursive scan of it. `ready()` is the gate the server publishes
-  through: until every scan asked for has finished, a document is linted with
-  its own diagnostics only, because a half-built index would put an error on a
-  file that is correct and then take it back. Caps (2000 files, 8 MB each, depth
-  12, `.git`/`node_modules`/`out`/`dist`/`build` skipped) keep the scan off a
-  workspace it has no business walking.
+  `tools/` that touches `node:fs`. **No workspace scan**: the plan set is the
+  open documents plus whatever their `` `include `` directives reach,
+  transitively, each path resolved against the directory of the file that holds
+  it (as the Synopsys tools do; absolute paths as written), with the open
+  documents laid over the copies on disk so an unsaved edit is visible to every
+  other file. A file nothing open reaches is not indexed even if it sits in the
+  same folder. Two halves: `current()` is a synchronous walk over models already
+  parsed that records which targets it could not find, and `load()` reads those
+  asynchronously, looping until a pass finds nothing new. Files are keyed by
+  file-system path (`keyOf`), since a client's URI spelling (`c%3A`) and one
+  built from a resolved include path differ. `ready()` is the gate the server
+  publishes through: while any reached file is still unread, a document is
+  linted with its own diagnostics only, because a half-loaded index would put an
+  error on a file that is correct and then take it back. A target that could
+  not be read is remembered (`unresolvedIncludes`, which the server turns into
+  `missing-include`) and re-tried only when a watched-file event names it.
+  Configured modifier files are added as extra roots (`setExtraRoots`), since
+  nothing includes them; the `initialize` folders are kept only to resolve
+  those relative paths. Caps: 2000 files, 8 MB each.
 - `src/server.ts` — the LSP connection. `createConnection(ProposedFeatures.all)` +
   `TextDocuments(TextDocument)`; capabilities: incremental sync, `completionProvider:
   { triggerCharacters: ['.'] }`, `documentSymbolProvider: true`, `foldingRangeProvider:
@@ -541,6 +549,10 @@ connection; `tools/gen-grammars.ts` generates both client syntax grammars from
   Text). One shared scope table drives both: `keyword.control.hvp` (block/filter
   keywords), `storage.type.hvp` (attribute/annotation), `support.type.hvp` (types),
   `variable.other.property.hvp` (fields), `entity.name.type.hvp` (builtin metrics).
+  `include-directive` (first after comments, ahead of `#strings`) scopes
+  `` `include `` as `keyword.control.directive.include.hvp`, its file name as
+  `string.quoted.double.include.hvp` and a trailing `;` as
+  `invalid.illegal.semicolon.hvp`, spelled from `INCLUDE_DIRECTIVE`.
   WS8b adds five region rules on top, and they too are token-for-token
   `keywords.ts`: `source-statement`/`source-string` scope the inside of a
   `source = "..."` literal — the Table 4 prefix (`SOURCE_KEYWORDS`, both `'h###`
@@ -653,6 +665,10 @@ for now, one golden-comparison harness plus the parser/tokenizer unit tests.
   rule beating the wildcard rule on `\*`. The two output formats are tied
   together by un-escaping the sublime file's YAML single-quoted scalars and
   requiring each one to read back byte-identical to the tmLanguage pattern.
+- `test/workspaceFiles.test.ts` — the include loader against a real temporary
+  directory: paths relative to the *including* file, transitive includes, a
+  cycle, an unincluded file staying out, and a missing file reported and then
+  picked up through `refresh`.
 - `test/workspace.test.ts` — WS5: multi-file subplan resolution, parameter names and
   types, the chapter's feature-groups example instantiated four times (each instance's
   values and object paths), cycles (direct, mutual with no root above them, and one
@@ -700,9 +716,11 @@ for now, one golden-comparison harness plus the parser/tokenizer unit tests.
   `documentSymbol`/`foldingRange` requests, `didClose` → `publishDiagnostics` with `[]`.
   Does not test the 300ms debounce's timing directly (fragile in CI); the debounce logic
   itself is a small, directly-readable block in `server.ts`. A second test proves WS5
-  through the same wiring: a real temporary workspace of two files, `initialize` with a
-  workspace folder, a `subplan` resolved out of the other file (hover included, linking
-  into it), and a third file appearing on disk clearing the `unknown-plan` it had. The
+  through the same wiring: a real temporary workspace whose top file `` `include ``s the
+  other, a `subplan` resolved out of it (hover included, linking into it), definition on
+  the include's file name opening it, a `.hvp` in the same folder that nothing includes
+  staying out of the index, and an included-but-missing file in a subdirectory
+  (`missing-include` plus the `unknown-plan` it causes) clearing once it appears on disk. The
   client keeps a backlog of every `publishDiagnostics` and waits for one that *matches*,
   because WS5 republishes a document when the workspace around it changes — and it drops
   that backlog before the disk change, since the publish from before the scan settled

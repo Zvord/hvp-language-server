@@ -17,7 +17,7 @@ instead of reimplemented per editor. `npm publish` itself has **not** been run y
 ```
 src/core/             ← editor-agnostic analysis (no vscode or LSP-connection types), unit-testable
 src/server.ts         ← LSP wiring: connection, document sync, capabilities, debounced lint
-src/workspaceFiles.ts ← the workspace scan (node:fs), owned by the server: core never reads a file
+src/workspaceFiles.ts ← follows `include directives (node:fs), owned by the server: core never reads a file
 bin/hvp-language-server.js ← #!/usr/bin/env node launcher, invoked by client editors
 tools/gen-grammars.ts ← generates syntax-highlighting grammars for client repos from src/core/keywords.ts
 generated/            ← gen-grammars.ts output (not committed — see .gitignore, fully derived)
@@ -201,17 +201,21 @@ the string and attribute, annotation and `objpath` names inside `${`.
 
 ## Workspace, subplans and instances
 
-The chapter describes a *set* of plan files handed to the tool through
-`-plan`/`-mod` arguments, with no include directive: a plan name is global
-across that set and is not tied to a file name. The editor approximates the set
-with the workspace, so every `.hvp` file under it is indexed.
+A plan set is the files the open documents reach through
+`` `include "file.hvp" `` directives, transitively — an include path is
+relative to the directory of the file holding it, as the Synopsys tools read
+it, and takes no semicolon (the tools reject one; the server reports it). A
+plan name is global across that set and is not tied to a file name. Nothing
+else is indexed: a `.hvp` file in the folder that nothing includes is not part
+of the plan set. An include naming a file that does not exist is a
+`missing-include` error, and go-to-definition on its file name opens the file.
 
 `WorkspaceIndex` in `src/core/workspace.ts` is the interface the rest of the
 analysis codes against — `plans(name)`, `allPlans()`, `documents()`,
 `document(uri)` and `instances()` — and `buildIndex(documents)` builds one from
 models a caller already holds. Reading the files is `src/workspaceFiles.ts`'s
 job, beside `server.ts`, so `src/core` still never assumes a document has a file
-behind it: the server scans the workspace folders once at `initialize`, keeps
+behind it: the server follows the open documents' includes, keeps
 open documents as an overlay over what is on disk, and re-reads a file when the
 client reports it changed. Nothing there runs on a keystroke — `parseDocument`
 still sees one document, and hover and completion read whatever index the last
