@@ -243,9 +243,35 @@ class Parser {
     }
     if (token.range.start.line > top.range.start.line) this.model.foldingRanges.push(FoldingRange.create(top.range.start.line, token.range.start.line));
   }
+  /** `` `include "file.hvp" `` is a preprocessor directive, not a statement:
+   * like Verilog's it ends with its file name, and the Synopsys tools reject a
+   * semicolon after it. So it never goes through `statement()`, which would
+   * demand one, and a semicolon written after it is the error instead. */
+  private include(): void {
+    const tick = this.tokens[this.i], keyword = this.tokens[this.i + 1];
+    this.i += 2;
+    const candidate = this.tokens[this.i];
+    const path = candidate?.kind === 'string' && candidate.range.start.line === keyword.range.end.line ? candidate : undefined;
+    if (path) this.i++;
+    else this.report(keyword.range, "Directive '`include' expects a quoted file name.");
+    const last = path ?? keyword;
+    const semicolon = this.tokens[this.i]?.text === ';' && this.tokens[this.i].range.start.line === last.range.end.line
+      ? this.tokens[this.i] : undefined;
+    if (semicolon) {
+      this.i++;
+      this.report(semicolon.range, "Directive '`include' takes no terminating semicolon: the Synopsys tools reject one here.");
+    }
+    const header = this.model.source.span(tick.start, last.end);
+    this.add({ ...header, id: -1, header, children: [], incomplete: !path, kind: 'include', path });
+  }
+  private atInclude(): boolean {
+    const tick = this.tokens[this.i], keyword = this.tokens[this.i + 1];
+    return tick?.text === '`' && keyword?.text === 'include' && keyword.start === tick.end;
+  }
   parse(): PlanDocument {
     while (this.i < this.tokens.length) {
       const token = this.tokens[this.i];
+      if (this.atInclude()) { this.include(); continue; }
       const closeKind = closeKinds.get(token.text);
       if (closeKind) { this.i++; this.close(token, closeKind); continue; }
       const { tokens, header, incomplete } = this.statement();

@@ -38,6 +38,10 @@ connection; `tools/gen-grammars.ts` generates both client syntax grammars from
 - `src/core/parser.ts` / `src/core/planModel.ts` — `parseDocument(text)` builds the
   `PlanDocument` (nodes, diagnostics, folding ranges) that every provider reads. This
   replaced the old regex `maskLine()`/`analyzeBlocks()` block scanner, which is gone.
+  `` `include "file.hvp" `` is a preprocessor directive, not a statement: the parser
+  takes it (backtick, `include`, one string) before `statement()` ever sees it and
+  makes an `include` node. It takes **no** semicolon — the Synopsys tools reject one,
+  so a `;` after it is the error, not its absence.
   Three predicates on `PlanDocument` exist so that the rules they state have one
   definition each. `overridePath(node)` is WS7's: the hierarchy path a modifier
   statement addresses — a dotted assignment target inside an `override`/`filter`

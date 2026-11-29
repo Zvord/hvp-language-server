@@ -32,6 +32,7 @@ export type PlanNode =
   | (NodeBase & { kind: 'keep' | 'remove'; condition: TokenRun })
   | (NodeBase & { kind: 'until' })
   | (NodeBase & { kind: 'branch'; branchKind: 'until' | 'elseuntil' | 'else'; date?: TokenRun })
+  | (NodeBase & { kind: 'include'; path?: Token })
   | (NodeBase & { kind: 'unknown'; tokens: TokenRun });
 
 export const isBlock = (node: PlanNode): boolean =>
